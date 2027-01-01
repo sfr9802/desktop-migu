@@ -134,7 +134,7 @@ jobs:
           tools/package-windows.sh
           unzip -tq dist/Desktop-Migu-Windows-x64.zip
           exe="dist/Desktop-Migu-Windows-x64/Desktop Migu.exe"
-          unzip -p dist/Desktop-Migu-Windows-x64.zip '*/CREDITS.md' | cmp - CREDITS.md
+          unzip -p dist/Desktop-Migu-Windows-x64.zip 'CREDITS.md' | cmp - CREDITS.md
           file "$exe"
           x86_64-w64-mingw32-objdump -p "$exe" | grep 'DLL Name:' | tee "$RUNNER_TEMP/libraries"
           if grep -i 'lz4' "$RUNNER_TEMP/libraries"; then exit 1; fi
