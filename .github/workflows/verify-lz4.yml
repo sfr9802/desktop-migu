@@ -82,8 +82,9 @@ jobs:
         run: |
           python3 - <<'PY'
           import hashlib, pathlib
-          blocks = sorted(pathlib.Path('target/release/build').glob('migu-*/out/*.lz4block'))
-          assert len(blocks) == 4, blocks
+          blocks = sorted(pathlib.Path('target/release/build').glob('**/out/*.lz4block'))
+          expected = {'miku-plush-0.lz4block', 'miku-plush-1.lz4block', 'santa-0.lz4block', 'sheep-0.lz4block'}
+          assert len(blocks) == 4 and {p.name for p in blocks} == expected, blocks
           for block in blocks:
               print(block.name, block.stat().st_size, hashlib.sha256(block.read_bytes()).hexdigest())
           PY
