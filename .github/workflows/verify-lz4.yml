@@ -1,0 +1,125 @@
+name: Check texture decoding on release targets
+on:
+  push:
+    branches: [verify/lz4-platforms-01a2d193]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  MIGU_VERSION: "0.3.0"
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  native:
+    name: "${{ matrix.os }} / ${{ matrix.variant }}"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-22.04]
+        variant: [baseline, lz4]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ matrix.variant == 'baseline' && '55a01dfdb171c6adfc737cf19b65be2ae23748c7' || github.sha }}
+          persist-credentials: false
+      - name: Prepare the Linux release dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libasound2-dev libwayland-dev libxkbcommon-dev libx11-dev
+      - name: Check toolchain and source
+        run: |
+          git rev-parse HEAD
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc -Vv
+          cc --version
+          uname -sm
+          cargo tree --locked --depth 1
+      - name: Build and check signed macOS archive
+        if: runner.os == 'macOS'
+        run: |
+          test "$(uname -m)" = arm64
+          tools/package.sh
+          zip=dist/Desktop-Migu-macOS-arm64.zip
+          unzip -tq "$zip"
+          ditto -xk "$zip" "$RUNNER_TEMP/unpacked"
+          app="$RUNNER_TEMP/unpacked/Desktop Migu.app"
+          codesign --verify --strict "$app"
+          exe="$app/Contents/MacOS/migu"
+          file "$exe"
+          test "$(lipo -archs "$exe")" = arm64
+          test "$("$exe" --version)" = "Desktop Migu v$MIGU_VERSION"
+          stat -f 'Executable bytes %z' "$exe"
+          stat -f 'Archive bytes %z' "$zip"
+          otool -L "$exe" | tee "$RUNNER_TEMP/libraries"
+          otool -l "$exe" | grep -A5 -E 'LC_BUILD_VERSION|LC_VERSION_MIN_MACOSX'
+          if grep -i 'liblz4' "$RUNNER_TEMP/libraries"; then exit 1; fi
+      - name: Build and check Linux archive
+        if: runner.os == 'Linux'
+        run: |
+          tools/package-linux.sh
+          tarball=dist/Desktop-Migu-Linux-x64.tar.gz
+          tar -xzf "$tarball" -C "$RUNNER_TEMP"
+          exe="$RUNNER_TEMP/Desktop-Migu-Linux-x64/migu"
+          file "$exe"
+          test "$("$exe" --version)" = "Desktop Migu v$MIGU_VERSION"
+          stat -c 'Executable bytes %s' "$exe"
+          stat -c 'Archive bytes %s' "$tarball"
+          readelf -d "$exe" | grep NEEDED | tee "$RUNNER_TEMP/libraries"
+          if grep -i 'liblz4' "$RUNNER_TEMP/libraries"; then exit 1; fi
+          ldd "$exe"
+      - name: Check four generated LZ4 blocks
+        if: matrix.variant == 'lz4'
+        run: |
+          python3 - <<'PY'
+          import hashlib, pathlib
+          blocks = sorted(pathlib.Path('target/release/build').glob('migu-*/out/*.lz4block'))
+          assert len(blocks) == 4, blocks
+          for block in blocks:
+              print(block.name, block.stat().st_size, hashlib.sha256(block.read_bytes()).hexdigest())
+          PY
+      - name: Run pixel comparison and fallback tests
+        if: matrix.variant == 'lz4'
+        run: |
+          . ./tools/release-env.sh
+          cargo test --release --locked rig::lz4_prints_match_the_original_pixels -- --exact | tee "$RUNNER_TEMP/compare.log"
+          grep -q '1 passed; 0 failed' "$RUNNER_TEMP/compare.log"
+      - name: Run release tests
+        run: |
+          . ./tools/release-env.sh
+          cargo test --release --locked -- --test-threads=2
+      - name: Verify the dependency lock
+        if: always()
+        run: git diff --exit-code -- Cargo.lock
+
+  windows-cross:
+    name: macOS to Windows / lz4
+    runs-on: macos-15
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Set up the Windows release target
+        run: |
+          rustup target add x86_64-pc-windows-gnu
+          brew install mingw-w64
+          rustc -Vv
+      - name: Package the Windows build
+        run: |
+          tools/package-windows.sh
+          unzip -tq dist/Desktop-Migu-Windows-x64.zip
+          exe="dist/Desktop-Migu-Windows-x64/Desktop Migu.exe"
+          file "$exe"
+          x86_64-w64-mingw32-objdump -p "$exe" | grep 'DLL Name:' | tee "$RUNNER_TEMP/libraries"
+          if grep -i 'lz4' "$RUNNER_TEMP/libraries"; then exit 1; fi
+          git diff --exit-code -- Cargo.lock
