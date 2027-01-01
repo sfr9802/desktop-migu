@@ -1,3 +1,5 @@
+#[path = "tools/bake_prints.rs"]
+mod bake_prints;
 #[path = "tools/bake_voice.rs"]
 mod bake_voice;
 
@@ -19,6 +21,7 @@ fn release_version() -> (String, [u32; 3]) {
 }
 
 fn main() {
+    bake_prints::bake();
     let (version, [major, minor, patch]) = release_version();
     println!("cargo:rustc-env=MIGU_VERSION={version}");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {

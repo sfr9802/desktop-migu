@@ -201,8 +201,26 @@ fn embedded_glb(bytes: &'static [u8]) -> Result<(gltf::Document, &'static [u8])>
     Ok((gltf::Document::from_json(root)?, bin))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+include!(concat!(env!("OUT_DIR"), "/packed.rs"));
+
+#[cfg(not(target_arch = "wasm32"))]
+fn expand_print(size: [u32; 2], block: &[u8]) -> Option<Picture> {
+    let len = size[0].checked_mul(size[1])?.checked_mul(4)?;
+    let pixels = lz4::block::decompress(block, Some(len.try_into().ok()?)).ok()?;
+    (pixels.len() == len as usize).then_some(Picture { size, pixels })
+}
+
 impl Print {
     pub fn decode(&self) -> Result<Picture> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(pic) = restore_print(self.0) {
+            return Ok(pic);
+        }
+        self.decode_png()
+    }
+
+    fn decode_png(&self) -> Result<Picture> {
         let mut decoder = png::Decoder::new(std::io::Cursor::new(self.0));
         decoder.set_transformations(png::Transformations::ALPHA | png::Transformations::STRIP_16);
         let mut reader = decoder.read_info()?;
@@ -885,5 +903,23 @@ fn failed_second_print_does_not_retain_the_first_upload() -> Result<()> {
         d.poll(wgpu::PollType::wait_indefinitely())?;
         assert_eq!(allocated(), before);
     }
+    Ok(())
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn lz4_prints_match_the_original_pixels() -> Result<()> {
+    for outfit in [Outfit::Default, Outfit::Santa, Outfit::Sheep] {
+        let rig = Rig::for_outfit(outfit)?;
+        for img in &rig.images {
+            let original = img.decode_png()?;
+            let packed = restore_print(img.0).expect("missing LZ4 print");
+            assert_eq!(original.size, packed.size);
+            assert!(original.pixels == packed.pixels);
+            assert!(restore_print(&img.0[..img.0.len() / 2]).is_none());
+        }
+    }
+    assert!(expand_print([0xffff_ffff, 1], &[]).is_none());
+    assert!(expand_print([1, 1], &[]).is_none());
     Ok(())
 }
