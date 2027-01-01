@@ -55,6 +55,7 @@ jobs:
           app="$RUNNER_TEMP/unpacked/Desktop Migu.app"
           codesign --verify --strict "$app"
           exe="$app/Contents/MacOS/migu"
+          cmp CREDITS.md "$app/Contents/Resources/CREDITS.md"
           file "$exe"
           test "$(lipo -archs "$exe")" = arm64
           test "$("$exe" --version)" = "Desktop Migu v$MIGU_VERSION"
@@ -70,6 +71,7 @@ jobs:
           tarball=dist/Desktop-Migu-Linux-x64.tar.gz
           tar -xzf "$tarball" -C "$RUNNER_TEMP"
           exe="$RUNNER_TEMP/Desktop-Migu-Linux-x64/migu"
+          cmp CREDITS.md "$RUNNER_TEMP/Desktop-Migu-Linux-x64/CREDITS.md"
           file "$exe"
           test "$("$exe" --version)" = "Desktop Migu v$MIGU_VERSION"
           stat -c 'Executable bytes %s' "$exe"
@@ -94,6 +96,18 @@ jobs:
           . ./tools/release-env.sh
           cargo test --release --locked rig::lz4_prints_match_the_original_pixels -- --exact | tee "$RUNNER_TEMP/compare.log"
           grep -q '1 passed; 0 failed' "$RUNNER_TEMP/compare.log"
+      - name: Prepare headless Vulkan after packaging
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y --no-install-recommends libvulkan1 mesa-vulkan-drivers vulkan-tools
+          mkdir -m 700 "$RUNNER_TEMP/xdg"
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/xdg"
+          lvp=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+          export VK_ICD_FILENAMES="${lvp[0]}"
+          test -r "$VK_ICD_FILENAMES"
+          echo "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" >> "$GITHUB_ENV"
+          echo "VK_ICD_FILENAMES=$VK_ICD_FILENAMES" >> "$GITHUB_ENV"
+          vulkaninfo --summary
       - name: Run release tests
         run: |
           . ./tools/release-env.sh
@@ -120,6 +134,7 @@ jobs:
           tools/package-windows.sh
           unzip -tq dist/Desktop-Migu-Windows-x64.zip
           exe="dist/Desktop-Migu-Windows-x64/Desktop Migu.exe"
+          unzip -p dist/Desktop-Migu-Windows-x64.zip '*/CREDITS.md' | cmp - CREDITS.md
           file "$exe"
           x86_64-w64-mingw32-objdump -p "$exe" | grep 'DLL Name:' | tee "$RUNNER_TEMP/libraries"
           if grep -i 'lz4' "$RUNNER_TEMP/libraries"; then exit 1; fi
