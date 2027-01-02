@@ -1,4 +1,5 @@
 name: Check texture decoding on release targets
+run-name: ${{ github.event.head_commit.message }}
 on:
   push:
     branches: [verify/lz4-platforms-01a2d193]
@@ -16,6 +17,7 @@ defaults:
 
 jobs:
   native:
+    if: "!contains(github.event.head_commit.message, '[arm64-link-only]')"
     name: "${{ matrix.os }} / ${{ matrix.variant }}"
     runs-on: ${{ matrix.os }}
     timeout-minutes: 50
@@ -117,6 +119,7 @@ jobs:
         run: git diff --exit-code -- Cargo.lock
 
   windows-cross:
+    if: "!contains(github.event.head_commit.message, '[arm64-link-only]')"
     name: macOS to Windows / lz4
     runs-on: macos-15
     timeout-minutes: 50
@@ -139,3 +142,49 @@ jobs:
           x86_64-w64-mingw32-objdump -p "$exe" | grep 'DLL Name:' | tee "$RUNNER_TEMP/libraries"
           if grep -i 'lz4' "$RUNNER_TEMP/libraries"; then exit 1; fi
           git diff --exit-code -- Cargo.lock
+
+  arm64-link:
+    name: Compare arm64 executable metadata on Intel macOS 15
+    if: contains(github.event.head_commit.message, '[arm64-link-only]')
+    runs-on: macos-15-intel
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 10
+          persist-credentials: false
+      - name: Prepare Apple cross-build
+        run: |
+          test "$(uname -m)" = x86_64
+          sw_vers
+          xcrun --sdk macosx --show-sdk-version
+          rustup toolchain install 1.101.0 --profile minimal --target aarch64-apple-darwin
+          rustc +1.101.0 -Vv
+          git worktree add --detach "$RUNNER_TEMP/subjects" 55a01dfdb171c6adfc737cf19b65be2ae23748c7
+      - name: Link the same target on the same runner with and without LZ4
+        run: |
+          cd "$RUNNER_TEMP/subjects"
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/compare-target"
+          . ./tools/release-env.sh
+          for variant in baseline lz4; do
+            if [[ "$variant" == lz4 ]]; then
+              git switch --detach 13c090a8c488dd9f0e7371deb52191899a851d06
+            fi
+            echo "SOURCE $variant $(git rev-parse HEAD)"
+            cargo +1.101.0 build --locked --release --target aarch64-apple-darwin
+            git diff --exit-code -- Cargo.lock
+            exe="$CARGO_TARGET_DIR/aarch64-apple-darwin/release/migu"
+            test "$(lipo -archs "$exe")" = arm64
+            file "$exe"
+            echo "BYTES $variant $(stat -f %z "$exe")"
+            otool -L "$exe" | sed '1d' | LC_ALL=C sort > "$RUNNER_TEMP/$variant.libs"
+            otool -l "$exe" | awk '$1=="minos" || $1=="sdk" {print $1,$2}' > "$RUNNER_TEMP/$variant.os"
+            grep -q '^minos ' "$RUNNER_TEMP/$variant.os"
+            grep -q '^sdk ' "$RUNNER_TEMP/$variant.os"
+            test -s "$RUNNER_TEMP/$variant.libs"
+            cat "$RUNNER_TEMP/$variant.os" "$RUNNER_TEMP/$variant.libs"
+            if grep -i 'liblz4' "$RUNNER_TEMP/$variant.libs"; then exit 1; fi
+          done
+          diff -u "$RUNNER_TEMP/baseline.libs" "$RUNNER_TEMP/lz4.libs"
+          diff -u "$RUNNER_TEMP/baseline.os" "$RUNNER_TEMP/lz4.os"
+          echo 'PASS arm64 linkage and deployment target'
